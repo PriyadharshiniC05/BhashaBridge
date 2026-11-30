@@ -1,0 +1,14 @@
+name: docker-smoke-test
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - run: |
+          sleep 5
+          curl -sf http://localhost:3000/ | grep -q BhashaBridge
+          curl -sf http://localhost:3000/api/health
+      - run: docker compose logs
+        if: always()
