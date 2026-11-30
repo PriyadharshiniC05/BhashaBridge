@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BhashaBridge</title>
+<style>
+:root{--bg:#f6f1e7;--ink:#1d2433;--mut:#5d6677;--card:#fffdf8;--line:#ddd3bf;--a:#1f4fbf;--b:#b4561b;--ok:#2f7d4f;--warn:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#141a26;--ink:#eef0f5;--mut:#9aa4b8;--card:#1c2433;--line:#2e394e;--a:#7da2ff;--b:#f0a04d;--ok:#6fcf97;--warn:#ff8a80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Noto Sans","Noto Sans Devanagari","Noto Sans Tamil",system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:24px 16px 60px}h1{font:700 32px/1.1 Georgia,serif;margin:0 0 4px}.sub{color:var(--mut);margin:0 0 16px}
+select,button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px;cursor:pointer}
+:focus-visible{outline:3px solid var(--a);outline-offset:2px}
+.top{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:15px}
+.chip{font-size:13px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}.chip.ok{color:var(--ok);border-color:var(--ok)}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media(max-width:720px){.sides{grid-template-columns:1fr}}
+.side{background:var(--card);border:2px solid var(--c);border-radius:16px;padding:14px}.side.a{--c:var(--a)}.side.b{--c:var(--b)}
+.side h2{margin:0 0 8px;font-size:17px;color:var(--c)}
+.mic{width:100%;padding:18px;font-size:20px;font-weight:700;background:var(--c);color:#fff;border-color:var(--c);border-radius:14px}
+.mic.live{animation:p 1.2s infinite}@keyframes p{50%{opacity:.65}}@media(prefers-reduced-motion:reduce){.mic.live{animation:none}}
+.type{display:flex;gap:6px;margin-top:8px}.type input{flex:1;min-width:0}
+.ex{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.ex button{font-size:14px;padding:5px 10px;border-radius:999px}
+#confirm{display:none;background:var(--card);border:2px dashed var(--warn);border-radius:12px;padding:12px;margin:12px 0}
+#confirm input{width:100%;margin:6px 0}
+#log{margin-top:16px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:88%;padding:12px 14px;border-radius:14px;border:1px solid var(--line);background:var(--card);border-left:6px solid var(--c)}
+.msg.a{--c:var(--a)}.msg.b{--c:var(--b);align-self:flex-end}
+.tr{font-size:22px;line-height:1.35}.orig{color:var(--mut);font-size:14px;margin-top:4px}
+.warn{color:var(--warn);font-size:14px;margin-top:6px}.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.acts button{font-size:14px;padding:5px 10px}
+.tag{font-size:12px;color:var(--mut)}#stats{margin-top:14px;font-weight:600}#err{color:var(--warn);min-height:1.4em;margin-top:8px}
+</style></head><body><main>
+<h1>BhashaBridge</h1>
+<p class="sub">Speak your language. Understand the language. Pick a language for each person, then take turns speaking.</p>
+<div class="top"><span id="status" class="chip">checking…</span>
+<label><input type="checkbox" id="auto" checked> Read translations aloud</label>
+<label><input type="checkbox" id="hf"> Hands-free: listen to the other person after each translation</label>
+<label><input type="checkbox" id="safe"> Confirm before sending (for health or legal talks)</label></div>
+<button class="mic" id="auto-mic" style="background:var(--ok);border-color:var(--ok);margin-bottom:12px">Speak in ANY language (auto-detect)</button>
+<div class="sides" id="sides"></div>
+<div id="confirm" role="alertdialog" aria-label="Confirm what you said"><b>Did we hear you correctly?</b><input id="cfText">
+<button id="cfSend">Yes, send</button> <button id="cfNo">Cancel</button></div>
+<div id="err" role="status"></div>
+<div id="log" aria-live="polite"></div>
+<div id="stats"></div>
+
+<script src="cleanup.js"></script>
+<script>
+const LANGS=[['en','English','en-IN'],['hi','Hindi','hi-IN'],['ta','Tamil','ta-IN'],['te','Telugu','te-IN'],['bn','Bengali','bn-IN'],['mr','Marathi','mr-IN'],['kn','Kannada','kn-IN'],['ml','Malayalam','ml-IN'],['gu','Gujarati','gu-IN'],['pa','Punjabi','pa-IN']];
+const SCRIPTS=[[/[\u0900-\u097F]/,'hi'],[/[\u0B80-\u0BFF]/,'ta'],[/[\u0C00-\u0C7F]/,'te'],[/[\u0980-\u09FF]/,'bn'],[/[\u0C80-\u0CFF]/,'kn'],[/[\u0D00-\u0D7F]/,'ml'],[/[\u0A80-\u0AFF]/,'gu'],[/[\u0A00-\u0A7F]/,'pa']];
+const $=id=>document.getElementById(id), L=c=>LANGS.find(l=>l[0]===c), name=c=>L(c)[1], loc=c=>L(c)[2];
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let HEALTH={}, mr=null, msgs=[], rec=null, liveSide=null, pending=null;
+
+function detect(t){for(const[r,c]of SCRIPTS)if(r.test(t))return c;return /[a-z]/i.test(t)?'en':null}
+const err=t=>{$('err').textContent=t||''};
+const other=s=>s==='a'?'b':'a';
+
+function build(){
+  $('sides').innerHTML=['a','b'].map(s=>`<section class="side ${s}"><h2>Person ${s.toUpperCase()} speaks
+    <select id="sel-${s}" aria-label="Language of person ${s.toUpperCase()}">${LANGS.map(l=>`<option value="${l[0]}">${l[1]}</option>`).join('')}</select></h2>
+    <button class="mic" id="mic-${s}">Tap and speak</button>
+    <div class="type"><input id="in-${s}" placeholder="Or type here"><button id="go-${s}">Send</button></div>
+    <div class="ex" id="ex-${s}"></div></section>`).join('');
+  $('sel-a').value='ta'; $('sel-b').value='hi';
+  ['a','b'].forEach(s=>{
+    $('mic-'+s).onclick=()=>toggleMic(s);
+    $('go-'+s).onclick=()=>typed(s);
+    $('in-'+s).onkeydown=e=>{if(e.key==='Enter')typed(s)};
+    $('sel-'+s).onchange=()=>examples(s);
+    examples(s);
+  });
+}
+async function examples(s){
+  const box=$('ex-'+s); box.innerHTML='';
+  try{const d=await (await fetch('/api/examples?lang='+$('sel-'+s).value)).json();
+    d.phrases.slice(4,10).forEach(p=>{const b=document.createElement('button');b.textContent=p;b.onclick=()=>submit(s,p,1);box.append(b)});
+  }catch{}
+}
+function typed(s){
+  const el=$('in-'+s), t=el.value.trim(); if(!t)return;
+  const d=detect(t), cur=$('sel-'+s).value;
+  const sameFamily=(d==='hi'&&cur==='mr');
+  if(d&&d!==cur&&!sameFamily){$('sel-'+s).value=d;examples(s);err('Detected '+name(d)+' and switched Person '+s.toUpperCase()+' to it.')}
+  el.value=''; submit(s,t,1);
+}
+function toggleMic(s){
+  if(!SR){err('Voice input needs Chrome or Edge. You can type instead.');return}
+  if(rec){rec.stop();return}
+  rec=new SR(); rec.lang=loc($('sel-'+s).value); rec.interimResults=false; rec.maxAlternatives=1;
+  let text='',conf=1;
+  rec.onresult=e=>{const r=e.results[e.results.length-1][0];text=r.transcript;conf=r.confidence||1};
+  rec.onerror=e=>err({'not-allowed':'Microphone is blocked. Click the lock icon in the address bar and allow it.','no-speech':'No speech heard. Speak right after tapping, closer to the mic.','audio-capture':'No microphone found. Check your laptop mic in Windows sound settings.','network':'Chrome voice recognition needs an internet connection.','language-not-supported':'This browser does not support that language for voice.'}[e.error]||'Voice error: '+e.error);
+  rec.onend=()=>{rec=null;liveSide=null;document.querySelectorAll('.mic').forEach(m=>{m.classList.remove('live');m.textContent='Tap and speak'});
+    if(text.trim())submit(s,text,conf)};
+  rec.start();liveSide=s;err('Listening for Person '+s.toUpperCase()+' in '+name($('sel-'+s).value)+'…');const m=$('mic-'+s);m.classList.add('live');m.textContent='Listening… tap to stop';
+}
+function submit(s,text,conf){
+  if($('safe').checked){pending={s,conf};$('cfText').value=text;$('confirm').style.display='block';return}
+  say(s,text,conf);
+}
+$('cfSend').onclick=()=>{$('confirm').style.display='none';if(pending){say(pending.s,$('cfText').value,pending.conf);pending=null}};
+$('cfNo').onclick=()=>{$('confirm').style.display='none';pending=null};
+
+async function say(s,text,conf,replaceIdx){
+  const from=$('sel-'+s).value,to=$('sel-'+other(s)).value;
+  text=BBClean.clean(text,{lang:from}); if(!text)return;
+  try{
+    const r=await fetch('/api/process',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text,from,to})});
+    const d=await r.json(); if(!r.ok){err(d.error);return}
+    const c=Math.min(conf??1,d.confidence??1);
+    const m={s,from,to,original:text,translated:d.translated,conf:c,note:d.note,ok:null,fixed:replaceIdx!==undefined};
+    if(replaceIdx!==undefined)msgs[replaceIdx]=m;else msgs.push(m);
+    render();
+    const go=()=>{if($('hf').checked&&!rec&&!mr){HEALTH.sttKey?autoMic():toggleMic(other(s))}};
+    if($('auto').checked&&d.translated)speak(d.translated,to,go);else go();
+  }catch{err('Could not reach the server. Is it running?')}
+}
+function speak(t,lang,done){
+  if(!window.speechSynthesis){err('This browser cannot read text aloud.');if(done)done();return}
+  const has=speechSynthesis.getVoices().some(v=>v.lang.toLowerCase().startsWith(lang));
+  if(!has&&speechSynthesis.getVoices().length)err('No '+name(lang)+' voice is installed on this device, so read the text instead.');
+  const u=new SpeechSynthesisUtterance(t.replace(/[\[\]]/g,''));u.lang=loc(lang);let f=false;const fin=()=>{if(!f){f=true;if(done)done()}};u.onend=fin;u.onerror=fin;setTimeout(fin,t.length*150+3000);speechSynthesis.cancel();speechSynthesis.speak(u);
+}
+function render(){
+  $('log').innerHTML='';
+  msgs.forEach((m,i)=>{
+    const d=document.createElement('div');d.className='msg '+m.s;
+    const low=m.conf<0.75, tr=m.translated||'(no translation available)';
+    d.innerHTML=`<div class="tag">Person ${m.s.toUpperCase()} · ${name(m.from)} → ${name(m.to)}${m.fixed?' · corrected':''}${m.ok===true?' · understood':m.ok===false?' · not clear':''}</div>
+      <div class="tr"></div><div class="orig"></div>`;
+    d.querySelector('.tr').textContent=tr;d.querySelector('.orig').textContent=m.original;
+    const w=low?'Not sure about this translation. Ask them to confirm, or fix the text.':m.note;
+    if(w){const x=document.createElement('div');x.className='warn';x.textContent=w;d.append(x)}
+    const a=document.createElement('div');a.className='acts';
+    [['Play',()=>speak(m.translated,m.to)],['Fix what I said',()=>{const n=prompt('Correct what '+'Person '+m.s.toUpperCase()+' said:',m.original);if(n)say(m.s,n,1,i)}],
+     ['Understood',()=>{m.ok=true;render()}],['Not clear',()=>{m.ok=false;render()}]].forEach(([t,f])=>{const b=document.createElement('button');b.textContent=t;b.onclick=f;a.append(b)});
+    d.append(a);$('log').append(d);
+  });
+  const rated=msgs.filter(m=>m.ok!==null),good=rated.filter(m=>m.ok).length;
+  $('stats').textContent=msgs.length?`${msgs.length} messages · understood ${good} of ${rated.length} rated`+(rated.length?` (${Math.round(100*good/rated.length)}%)`:''):'';
+  window.scrollTo(0,document.body.scrollHeight);
+}
+// Auto-detect: record audio, a speech model returns the text AND the language, then we route to the right person.
+async function autoMic(){
+  const btn=$('auto-mic');
+  if(mr){mr.stop();return}
+  if(!HEALTH.sttKey){err('Auto-detect from voice needs a speech key (STT_API_KEY), which is not set here. Use the per-person mics, or type: typing detects the language automatically.');return}
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({audio:true}), chunks=[];
+    mr=new MediaRecorder(st);
+    mr.ondataavailable=e=>chunks.push(e.data);
+    mr.onstop=async()=>{clearTimeout(mr.t);st.getTracks().forEach(t=>t.stop());const type=mr.mimeType;mr=null;btn.classList.remove('live');btn.textContent='Speak in ANY language (auto-detect)';await sendAudio(new Blob(chunks,{type}))};
+    mr.start();mr.t=setTimeout(()=>mr&&mr.stop(),15000);btn.classList.add('live');btn.textContent='Listening… tap to stop';err('Listening. Speak in any supported language.');
+  }catch{err('Microphone is blocked or missing. Allow it in the address bar.')}
+}
+async function sendAudio(blob){
+  if(blob.size<1000){err('No speech heard. Tap, speak right away, then tap to stop.');return}
+  err('Detecting language…');
+  try{
+    const b64=await new Promise(ok=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.readAsDataURL(blob)});
+    const r=await fetch('/api/transcribe',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({audio:b64,mime:blob.type})});
+    const d=await r.json(); if(!r.ok){err(d.error);return}
+    if(!d.text){err('No speech heard. Try again.');return}
+    const a=$('sel-a').value,b=$('sel-b').value;
+    let side=d.lang===a?'a':d.lang===b?'b':null;
+    if(!side){ if(!d.lang||!L(d.lang)){err('Heard '+(d.detected||'an unsupported language')+', which is not supported yet.');return}
+      side='a';$('sel-a').value=d.lang;examples('a') }
+    err('Detected '+name(d.lang||$('sel-'+side).value)+' → Person '+side.toUpperCase()+' is speaking.');
+    submit(side,d.text,1);
+  }catch{err('Could not reach the server. Is it running?')}
+}
+$('auto-mic').onclick=autoMic;
+fetch('/api/health').then(r=>r.json()).then(h=>{HEALTH=h;$('status').textContent=h.aiKey?'AI translation on':'Offline mode: English, Hindi, Tamil phrases';$('status').classList.toggle('ok',h.aiKey)}).catch(()=>{$('status').textContent='Server not reachable'});
+build();
+</script></main></body></html>
